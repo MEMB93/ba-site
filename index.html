@@ -255,9 +255,10 @@
     <div class="projects-toolbar">
       <button class="btn" id="btn-new-project">+ New Aircraft Project</button>
       <button class="btn ghost" id="btn-import-project">📥 Restore Backup</button>
-      <button class="btn ghost" id="btn-pull-cloud">☁️ Pull from Cloud</button>
+      <button class="btn ghost" id="btn-account">☁️ Sign in</button>
       <input type="file" id="import-project-file" accept="application/json" style="display:none;">
     </div>
+    <div class="note" id="projects-sync-note" style="display:none;"></div>
     <div class="projects-grid" id="projects-grid"></div>
     <div class="projects-empty" id="projects-empty" style="display:none;">
       <h3>No projects yet</h3>
@@ -274,8 +275,6 @@
     <button class="btn ghost" id="btn-back-projects" style="padding:7px 14px;font-size:12.5px;">← All Projects</button>
     <div class="project-badge">✈️ <span id="project-name-badge"></span></div>
     <button class="btn ghost" id="btn-backup-project" style="padding:7px 14px;font-size:12.5px;">💾 Backup Project</button>
-    <button class="btn ghost" id="btn-sync-cloud" style="padding:7px 14px;font-size:12.5px;">☁️ Sync to Cloud</button>
-    <button class="btn ghost" id="btn-auto-sync" style="padding:7px 14px;font-size:12.5px;">🔄 Auto-sync: OFF</button>
     <div class="project-badge" id="cloud-badge" style="display:none;"></div>
     <button class="btn ghost" id="btn-pdf-report" style="padding:7px 14px;font-size:12.5px;">📄 PDF Report</button>
   </div>
@@ -472,24 +471,20 @@
   </div>
 </div>
 
-<div class="overlay" id="sync-code-overlay">
+<div class="overlay" id="auth-overlay">
   <div class="modal narrow">
-    <button class="close" id="sync-code-close">✕</button>
-    <h2>☁️ Synced to Cloud</h2>
-    <p class="adjust-hint">Save this Sync Code — you'll need it (with your project password) to pull this project on another device.</p>
-    <div class="field"><input type="text" id="sync-code-value" readonly></div>
-    <button class="btn" id="sync-code-copy" style="width:100%;">Copy Code</button>
-  </div>
-</div>
-
-<div class="overlay" id="pull-cloud-overlay">
-  <div class="modal narrow">
-    <button class="close" id="pull-cloud-close">✕</button>
-    <h2>☁️ Pull project from Cloud</h2>
-    <div class="field"><label>Sync Code</label><input type="text" id="pull-code" placeholder="Paste the sync code"></div>
-    <div class="field"><label>Project Password</label><input type="password" id="pull-password"></div>
-    <div class="form-error" id="pull-error"></div>
-    <button class="btn" id="pull-submit" style="width:100%;">Pull</button>
+    <h2>☁️ Your B&amp;A account</h2>
+    <p class="adjust-hint">Sign in once on each device. Your aircraft projects then save automatically and appear on every device you sign in on — no codes, no backups.</p>
+    <div class="field"><label>Email</label><input type="email" id="auth-email" autocomplete="email" placeholder="you@example.com"></div>
+    <div class="field"><label>Account password (min 6 characters)</label><input type="password" id="auth-pass" autocomplete="current-password"></div>
+    <div class="form-error" id="auth-error"></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <button class="btn" id="auth-signin" style="flex:1;">Sign in</button>
+      <button class="btn ghost" id="auth-signup" style="flex:1;">Create account</button>
+    </div>
+    <p style="margin:14px 0 0;font-size:12.5px;text-align:center;">
+      <a href="#" id="auth-reset">Forgot password?</a> &nbsp;·&nbsp; <a href="#" id="auth-skip">Continue without cloud (this device only)</a>
+    </p>
   </div>
 </div>
 
@@ -604,7 +599,7 @@ function randomSaltHex(){
 }
 async function hashPassword(password, salt){ return sha256Hex(salt+':'+password); }
 
-/* ===================== Firebase cloud sync ===================== */
+/* ===================== Firebase account (sign-in) ===================== */
 const firebaseConfig = {
   apiKey: "AIzaSyDfpQsSPjWW_UcMKZ5hTYnjdGv8ZIlyH6A",
   authDomain: "be-af-19a57.firebaseapp.com",
@@ -613,130 +608,73 @@ const firebaseConfig = {
   messagingSenderId: "1035893180613",
   appId: "1:1035893180613:web:1032bb8b786b6c69df48ac"
 };
-let firebaseReady = false;
+let firebaseReady = false, cloudUid = null, cloudEmail = '', authSkipped = false;
+try{ firebase.initializeApp(firebaseConfig); }catch(e){ console.error('Firebase init failed', e); }
+
+function authMessage(e){
+  const m = {
+    'auth/invalid-email':'That email address is not valid.',
+    'auth/user-not-found':'Wrong email or password.',
+    'auth/wrong-password':'Wrong email or password.',
+    'auth/invalid-credential':'Wrong email or password.',
+    'auth/email-already-in-use':'This email already has an account — use Sign in.',
+    'auth/weak-password':'Password must be at least 6 characters.',
+    'auth/missing-password':'Enter your password.',
+    'auth/network-request-failed':'No internet connection.',
+    'auth/too-many-requests':'Too many attempts — wait a minute and try again.',
+    'auth/operation-not-allowed':'Email/password sign-in is not switched on in Firebase yet.'
+  };
+  return m[e.code] || e.message;
+}
+function showAuth(){ $('#auth-error').textContent=''; $('#auth-overlay').classList.add('show'); }
+function hideAuth(){ $('#auth-overlay').classList.remove('show'); }
+function updateAccountUI(){
+  const b = $('#btn-account');
+  if(b) b.textContent = cloudUid ? ('☁️ ' + (cloudEmail || 'Signed in')) : '☁️ Sign in';
+}
+$('#auth-signin').addEventListener('click', async ()=>{
+  const email = $('#auth-email').value.trim(), pass = $('#auth-pass').value;
+  if(!email || !pass){ $('#auth-error').textContent = 'Enter your email and password.'; return; }
+  $('#auth-error').textContent = 'Signing in…';
+  try{ await firebase.auth().signInWithEmailAndPassword(email, pass); $('#auth-pass').value=''; }
+  catch(e){ $('#auth-error').textContent = authMessage(e); }
+});
+$('#auth-signup').addEventListener('click', async ()=>{
+  const email = $('#auth-email').value.trim(), pass = $('#auth-pass').value;
+  if(!email || !pass){ $('#auth-error').textContent = 'Enter an email and choose a password.'; return; }
+  $('#auth-error').textContent = 'Creating account…';
+  try{ await firebase.auth().createUserWithEmailAndPassword(email, pass); $('#auth-pass').value=''; }
+  catch(e){ $('#auth-error').textContent = authMessage(e); }
+});
+$('#auth-pass').addEventListener('keydown', e=>{ if(e.key==='Enter') $('#auth-signin').click(); });
+$('#auth-reset').addEventListener('click', async (e)=>{
+  e.preventDefault();
+  const email = $('#auth-email').value.trim();
+  if(!email){ $('#auth-error').textContent = 'Type your email above first.'; return; }
+  try{ await firebase.auth().sendPasswordResetEmail(email); $('#auth-error').textContent = 'Password reset email sent — check your inbox.'; }
+  catch(err){ $('#auth-error').textContent = authMessage(err); }
+});
+$('#auth-skip').addEventListener('click', (e)=>{ e.preventDefault(); authSkipped = true; hideAuth(); });
+$('#btn-account').addEventListener('click', async ()=>{
+  if(!cloudUid){ authSkipped = false; showAuth(); return; }
+  if(confirm('Signed in as ' + cloudEmail + '.\n\nSign out? Your projects stay on this device but stop syncing until you sign in again.')){
+    await firebase.auth().signOut();
+  }
+});
 try{
-  firebase.initializeApp(firebaseConfig);
-  firebase.auth().signInAnonymously()
-    .then(()=>{ firebaseReady = true; })
-    .catch(e=>{ console.error('Firebase auth failed', e); });
-}catch(e){ console.error('Firebase init failed', e); }
-
-function dataUrlToBlob(dataUrl){
-  const parts = dataUrlParts(dataUrl);
-  if(!parts) return null;
-  const byteChars = atob(parts.data);
-  const byteNumbers = new Array(byteChars.length);
-  for(let i=0;i<byteChars.length;i++){ byteNumbers[i] = byteChars.charCodeAt(i); }
-  return new Blob([new Uint8Array(byteNumbers)], {type: parts.media_type});
-}
-function blobToDataUrl(blob){
-  return new Promise((resolve,reject)=>{
-    const reader = new FileReader();
-    reader.onload = ()=> resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function pushProjectToCloud(){
-  if(!currentProject){ return; }
-  if(!firebaseReady){ setStatus('Cloud sync is not ready yet — check your connection and try again in a moment.'); alert('Cloud sync is not ready yet (sign-in to Firebase did not finish). Check your connection and try again.'); return; }
-  const btn = $('#btn-sync-cloud');
-  btn.disabled = true;
-  try{
-    const db = firebase.firestore();
-    const storage = null;
-    btn.textContent = '☁️ Syncing…';
-    await db.collection('projects').doc(currentProjectId).set({
-      name: currentProject.name, salt: currentProject.salt, hash: currentProject.hash,
-      createdAt: currentProject.createdAt, settings: currentProject.settings
-    });
-
-    for(let i=0;i<pairs.length;i++){
-      const p = pairs[i];
-      btn.textContent = `☁️ Syncing ${i+1}/${pairs.length}…`;
-      if(!p.updatedAt) p.updatedAt = Date.now();
-      await pushPairToCloud(db, storage, currentProjectId, p, true);
+  firebase.auth().onAuthStateChanged(async (user)=>{
+    if(user && user.isAnonymous){ try{ await firebase.auth().signOut(); }catch(e){} return; }
+    if(user){
+      cloudUid = user.uid; cloudEmail = user.email || ''; firebaseReady = true;
+      hideAuth(); updateAccountUI();
+      syncAllProjects();
+    } else {
+      cloudUid = null; cloudEmail = ''; firebaseReady = false;
+      updateAccountUI(); setCloudBadge('');
+      if(!authSkipped) showAuth();
     }
-    currentProject.autoSync = true;
-    currentProject.projectDirty = false;
-    if(!currentProject.settingsAt) currentProject.settingsAt = Date.now();
-    await db.collection('projects').doc(currentProjectId).set({
-      name: currentProject.name, salt: currentProject.salt, hash: currentProject.hash,
-      createdAt: currentProject.createdAt, settings: currentProject.settings, settingsAt: currentProject.settingsAt
-    });
-    await dbPut('projects', currentProject);
-    updateAutoSyncUI();
-    setCloudBadge('synced');
-    setStatus(`Synced ${pairs.length} comparison(s) to the cloud.`);
-    $('#sync-code-value').value = currentProjectId;
-    $('#sync-code-overlay').classList.add('show');
-  }catch(e){
-    console.error(e);
-    setStatus('Cloud sync failed: ' + e.message);
-    alert('Cloud sync failed:\n' + (e.code ? e.code + '\n' : '') + e.message);
-  }finally{
-    btn.disabled = false; btn.textContent = '☁️ Sync to Cloud';
-  }
-}
-$('#btn-sync-cloud').addEventListener('click', pushProjectToCloud);
-$('#sync-code-close').addEventListener('click', ()=> $('#sync-code-overlay').classList.remove('show'));
-$('#sync-code-copy').addEventListener('click', async ()=>{
-  try{ await navigator.clipboard.writeText($('#sync-code-value').value); $('#sync-code-copy').textContent = 'Copied!'; setTimeout(()=> $('#sync-code-copy').textContent='Copy Code', 1500); }
-  catch(e){ $('#sync-code-value').select(); }
-});
-
-async function pullProjectFromCloud(code, password){
-  const db = firebase.firestore();
-  const projSnap = await db.collection('projects').doc(code).get();
-  if(!projSnap.exists) throw new Error('No project found with that sync code.');
-  const projData = projSnap.data();
-  const enteredHash = await hashPassword(password, projData.salt);
-  if(enteredHash !== projData.hash) throw new Error('Incorrect password for that project.');
-
-  await dbPut('projects', { id: code, name: projData.name, salt: projData.salt, hash: projData.hash, createdAt: projData.createdAt, settings: projData.settings, settingsAt: projData.settingsAt||0, autoSync: true, pendingDeletes: [] });
-
-  const pairsSnap = await db.collection('projects').doc(code).collection('pairs').get({source:'server'});
-  let count = 0;
-  for(const docSnap of pairsSnap.docs){
-    const d = docSnap.data();
-    const beforeUrl = await loadCloudImage(db, code, docSnap.id, 'before', d);
-    const afterUrl = await loadCloudImage(db, code, docSnap.id, 'after', d);
-    await dbPut('pairs', {
-      id: docSnap.id, projectId: code, title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'',
-      status:d.status||'', verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||defaultAdjustPair(),
-      createdAt:d.createdAt||0, before:beforeUrl, after:afterUrl,
-      updatedAt:d.updatedAt||0, cloudDirty:false, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(beforeUrl), a:d.sigA!==undefined?d.sigA:quickSig(afterUrl)}
-    });
-    count++;
-  }
-  return count;
-}
-
-$('#btn-pull-cloud').addEventListener('click', ()=>{
-  $('#pull-code').value=''; $('#pull-password').value=''; $('#pull-error').textContent='';
-  $('#pull-cloud-overlay').classList.add('show');
-});
-$('#pull-cloud-close').addEventListener('click', ()=> $('#pull-cloud-overlay').classList.remove('show'));
-$('#pull-submit').addEventListener('click', async ()=>{
-  if(!firebaseReady){ $('#pull-error').textContent = 'Cloud sync is not ready yet — check your connection and try again.'; return; }
-  const code = $('#pull-code').value.trim();
-  const password = $('#pull-password').value;
-  if(!code || !password){ $('#pull-error').textContent = 'Enter both the sync code and the password.'; return; }
-  const btn = $('#pull-submit');
-  btn.disabled = true; btn.textContent = 'Pulling…';
-  try{
-    const count = await pullProjectFromCloud(code, password);
-    $('#pull-cloud-overlay').classList.remove('show');
-    await loadProjectsList();
-    setStatus('');
-    alert(`Pulled ${count} comparison(s) from the cloud.`);
-  }catch(e){
-    $('#pull-error').textContent = e.message;
-  }finally{
-    btn.disabled = false; btn.textContent = 'Pull';
-  }
-});
+  });
+}catch(e){ console.error('Firebase auth failed', e); }
 
 function defaultSettings(){
   return {
@@ -951,7 +889,7 @@ $('#np-create').addEventListener('click', async ()=>{
   if(pass!==pass2){ $('#np-error').textContent = 'Passwords do not match.'; return; }
   const salt = randomSaltHex();
   const hash = await hashPassword(pass, salt);
-  const project = { id: uid(), name, salt, hash, createdAt: Date.now(), settings: defaultSettings() };
+  const project = { id: uid(), name, salt, hash, createdAt: Date.now(), settings: defaultSettings(), settingsAt: Date.now(), autoSync: !!cloudUid, projectDirty: true, pendingDeletes: [] };
   await dbPut('projects', project);
   $('#new-project-overlay').classList.remove('show');
   await loadProjectsList();
@@ -994,6 +932,18 @@ $('#unlock-submit').addEventListener('click', submitUnlock);
 $('#unlock-pass').addEventListener('keydown', e=>{ if(e.key==='Enter') submitUnlock(); });
 
 async function deleteProject(id){
+  const old = await dbGet('projects', id);
+  if(old && old.cloudOwner){
+    let done = false;
+    if(cloudUid === old.cloudOwner && navigator.onLine){
+      try{ await deleteProjectFromCloud(id); done = true; }catch(e){ console.error(e); }
+    }
+    if(!done){
+      const items = await getPendingProjectDeletes();
+      items.push({pid:id, uid:old.cloudOwner});
+      await setPendingProjectDeletes(items);
+    }
+  }
   const projPairs = await dbGetAllByIndex('pairs','projectId', id);
   for(const p of projPairs){ await dbDelete('pairs', p.id); }
   await dbDelete('projects', id);
@@ -1019,8 +969,8 @@ async function openProject(id){
   renderAll();
   updateCounts();
   showView('workspace');
-  updateAutoSyncUI();
-  if(currentProject.autoSync){ setCloudBadge('syncing'); pullCloudChanges().then(()=> queueCloudSync(800)); }
+  setCloudBadge('');
+  if(cloudEnabled()){ setCloudBadge('syncing'); pullCloudChanges().then(()=> queueCloudSync(800)); }
   setStatus(pairs.length ? `You have ${pairs.length} saved comparison(s).` : 'Ready to receive photos.');
 }
 
@@ -1136,32 +1086,33 @@ async function saveSettingsToProject(){
 }
 
 
-/* ===================== Auto cloud sync ===================== */
+/* ===================== Automatic cloud sync ===================== */
 function quickSig(str){
   if(!str) return '';
   let h = 5381;
   for(let i=0;i<str.length;i+=211){ h = ((h<<5)+h+str.charCodeAt(i))|0; }
   return str.length + ':' + (h>>>0).toString(36);
 }
-let cloudTimer = null, cloudBusy = false, cloudAgain = false;
-function cloudEnabled(){ return !!(currentProject && currentProject.autoSync); }
+let cloudTimer = null, cloudBusy = false, cloudAgain = false, syncAllRunning = false;
+function cloudRoot(db){ return db.collection('users').doc(cloudUid).collection('projects'); }
+function cloudEnabled(){ return !!(cloudUid && currentProject && currentProject.autoSync); }
 function setCloudBadge(state, msg){
   const el = document.getElementById('cloud-badge');
   if(!el) return;
-  if(!cloudEnabled()){ el.style.display='none'; return; }
+  if(!state || !cloudUid){ el.style.display='none'; return; }
   const map = {
-    pending:'☁️ Changes pending…', syncing:'☁️ Syncing…',
-    synced:'☁️ All synced ✓', offline:'☁️ Offline — will sync later',
-    failed:'☁️ Sync failed — retrying'
+    pending:'☁️ Saving…', syncing:'☁️ Syncing…', synced:'☁️ All synced ✓',
+    offline:'☁️ Offline — will sync later', failed:'☁️ Sync failed — retrying'
   };
   el.style.display = '';
   el.textContent = map[state] || '';
   el.title = msg || '';
 }
-function updateAutoSyncUI(){
-  const b = document.getElementById('btn-auto-sync');
-  if(b) b.textContent = cloudEnabled() ? '🔄 Auto-sync: ON' : '🔄 Auto-sync: OFF';
-  if(!cloudEnabled()){ const el = document.getElementById('cloud-badge'); if(el) el.style.display='none'; }
+function setProjectsNote(t){
+  const n = document.getElementById('projects-sync-note');
+  if(!n) return;
+  n.style.display = t ? '' : 'none';
+  n.textContent = t || '';
 }
 async function waitFirebase(ms=10000){
   const t0 = Date.now();
@@ -1192,25 +1143,15 @@ async function shrinkForCloud(dataUrl, maxLen){
 }
 async function loadCloudImage(db, pid, id, which, d){
   const has = which==='before' ? d.hasBefore : d.hasAfter;
-  if(has){
-    const snap = await db.collection('projects').doc(pid).collection('pairs').doc(id).collection('imgs').doc(which).get({source:'server'});
-    return snap.exists ? (snap.data().data || '') : '';
-  }
-  // older pairs that were saved in Cloud Storage
-  const path = which==='before' ? d.beforePath : d.afterPath;
-  if(path){
-    try{
-      const url = await firebase.storage().ref(path).getDownloadURL();
-      return await blobToDataUrl(await (await fetch(url)).blob());
-    }catch(e){ console.warn('legacy storage image unavailable', e); }
-  }
-  return '';
+  if(!has) return '';
+  const snap = await cloudRoot(db).doc(pid).collection('pairs').doc(id).collection('imgs').doc(which).get({source:'server'});
+  return snap.exists ? (snap.data().data || '') : '';
 }
-async function pushPairToCloud(db, storage, pid, p, force){
+async function pushPairToCloud(db, pid, p, force){
   const bSnap = p.before || '', aSnap = p.after || '', at = p.updatedAt || 0;
   const sb = quickSig(bSnap), sa = quickSig(aSnap);
   const old = p.cloudSig || {};
-  const pairRef = db.collection('projects').doc(pid).collection('pairs').doc(p.id);
+  const pairRef = cloudRoot(db).doc(pid).collection('pairs').doc(p.id);
   if(bSnap && (force || old.b !== sb)){
     await pairRef.collection('imgs').doc('before').set({ data: await shrinkForCloud(bSnap), sig: sb });
   }
@@ -1226,38 +1167,108 @@ async function pushPairToCloud(db, storage, pid, p, force){
   if((p.updatedAt||0) === at) p.cloudDirty = false;
   await dbPut('pairs', p);
 }
+/* push everything that changed in one project (no locking — callers lock) */
+async function pushProjectCore(proj, list){
+  const db = firebase.firestore(), root = cloudRoot(db);
+  if(proj.projectDirty || proj.cloudOwner !== cloudUid){
+    await root.doc(proj.id).set({
+      name: proj.name, salt: proj.salt, hash: proj.hash, createdAt: proj.createdAt,
+      settings: proj.settings, settingsAt: proj.settingsAt||0
+    });
+    proj.projectDirty = false; proj.cloudOwner = cloudUid;
+    await dbPut('projects', proj);
+  }
+  for(const id of (proj.pendingDeletes||[]).slice()){
+    const pr = root.doc(proj.id).collection('pairs').doc(id);
+    await pr.collection('imgs').doc('before').delete();
+    await pr.collection('imgs').doc('after').delete();
+    await pr.delete();
+    proj.pendingDeletes = proj.pendingDeletes.filter(x=>x!==id);
+    await dbPut('projects', proj);
+  }
+  for(const p of list.filter(x=>x.cloudDirty)){
+    await pushPairToCloud(db, proj.id, p, false);
+  }
+}
+/* pull changes made elsewhere into one project (no locking) */
+async function pullProjectCore(proj, list, isCurrent){
+  const db = firebase.firestore(), root = cloudRoot(db), pid = proj.id;
+  let changed = false, needPush = false;
+  const projSnap = await root.doc(pid).get({source:'server'});
+  if(!projSnap.exists){
+    proj.projectDirty = true; proj.cloudOwner = undefined;
+    list.forEach(p=>{ p.cloudDirty = true; p.cloudSig = null; });
+    for(const p of list) await dbPut('pairs', p);
+    await dbPut('projects', proj);
+    return {changed:false, needPush:true};
+  }
+  const pd = projSnap.data();
+  if((pd.settingsAt||0) > (proj.settingsAt||0)){
+    proj.settings = pd.settings; proj.settingsAt = pd.settingsAt;
+    await dbPut('projects', proj);
+    if(isCurrent){ settings = proj.settings; applySettingsToUI(); }
+    changed = true;
+  }
+  const snap = await root.doc(pid).collection('pairs').get({source:'server'});
+  if(isCurrent && currentProjectId !== pid) return {changed:false, needPush:false};
+  const cloudIds = new Set();
+  for(const ds of snap.docs){
+    const d = ds.data();
+    cloudIds.add(ds.id);
+    if((proj.pendingDeletes||[]).includes(ds.id)) continue;
+    const local = list.find(x=>x.id===ds.id);
+    if(!local){
+      const beforeUrl = await loadCloudImage(db, pid, ds.id, 'before', d);
+      const afterUrl = await loadCloudImage(db, pid, ds.id, 'after', d);
+      const np = {
+        id: ds.id, projectId: pid, title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'',
+        status:d.status||'', verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||defaultAdjustPair(),
+        createdAt:d.createdAt||0, before:beforeUrl, after:afterUrl, updatedAt:d.updatedAt||0,
+        cloudDirty:false, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(beforeUrl), a:d.sigA!==undefined?d.sigA:quickSig(afterUrl)}
+      };
+      await dbPut('pairs', np);
+      list.push(np); changed = true;
+      continue;
+    }
+    if(local.cloudDirty) continue;
+    if(!local.cloudSig){
+      local.cloudSig = {b:quickSig(local.before), a:quickSig(local.after)};
+      await dbPut('pairs', local);
+    }
+    if((d.updatedAt||0) > (local.updatedAt||0)){
+      if(d.sigB !== undefined && d.sigB !== local.cloudSig.b) local.before = await loadCloudImage(db, pid, ds.id, 'before', d);
+      if(d.sigA !== undefined && d.sigA !== local.cloudSig.a) local.after = await loadCloudImage(db, pid, ds.id, 'after', d);
+      Object.assign(local, {
+        title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'', status:d.status||'',
+        verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||local.adjust,
+        updatedAt:d.updatedAt||0, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(local.before), a:d.sigA!==undefined?d.sigA:quickSig(local.after)}
+      });
+      await dbPut('pairs', local); changed = true;
+    }
+  }
+  for(const p of list.slice()){
+    if(cloudIds.has(p.id)) continue;
+    if(p.cloudSig && !p.cloudDirty){
+      const i = list.indexOf(p); if(i>=0) list.splice(i,1);
+      await dbDelete('pairs', p.id); changed = true;
+    } else if(!p.cloudSig){
+      p.cloudDirty = true; await dbPut('pairs', p); needPush = true;
+    }
+  }
+  return {changed, needPush};
+}
+
+/* ----- wrappers for the project that is open right now ----- */
 async function flushCloud(){
-  const proj = currentProject, pid = currentProjectId, list = pairs;
-  if(!proj || !proj.autoSync) return;
+  const proj = currentProject, list = pairs, pid = currentProjectId;
+  if(!cloudUid || !proj || !proj.autoSync) return;
   if(cloudBusy){ cloudAgain = true; return; }
   if(!navigator.onLine){ setCloudBadge('offline'); return; }
   cloudBusy = true;
   try{
     if(!(await waitFirebase())) throw new Error('Cloud connection is not ready');
     setCloudBadge('syncing');
-    const db = firebase.firestore(), storage = null;
-    if(proj.projectDirty){
-      await db.collection('projects').doc(pid).set({
-        name: proj.name, salt: proj.salt, hash: proj.hash, createdAt: proj.createdAt,
-        settings: proj.settings, settingsAt: proj.settingsAt||0
-      });
-      proj.projectDirty = false;
-      await dbPut('projects', proj);
-    }
-    for(const id of (proj.pendingDeletes||[]).slice()){
-      const pr = db.collection('projects').doc(pid).collection('pairs').doc(id);
-      await pr.collection('imgs').doc('before').delete();
-      await pr.collection('imgs').doc('after').delete();
-      await pr.delete();
-      for(const f of ['before','after']){
-        try{ await firebase.storage().ref(`projects/${pid}/pairs/${id}/${f}.jpg`).delete(); }catch(e){}
-      }
-      proj.pendingDeletes = proj.pendingDeletes.filter(x=>x!==id);
-      await dbPut('projects', proj);
-    }
-    for(const p of list.filter(x=>x.cloudDirty)){
-      await pushPairToCloud(db, storage, pid, p, false);
-    }
+    await pushProjectCore(proj, list);
     if(currentProjectId === pid) setCloudBadge('synced');
   }catch(e){
     console.error('auto-sync failed', e);
@@ -1271,78 +1282,17 @@ async function flushCloud(){
 }
 async function pullCloudChanges(){
   const proj = currentProject, pid = currentProjectId;
-  if(!proj || !proj.autoSync) return;
-  if(cloudBusy){ return; }
+  if(!cloudUid || !proj || !proj.autoSync || cloudBusy) return;
   if(!navigator.onLine){ setCloudBadge('offline'); return; }
   cloudBusy = true;
-  let changed = false, needPush = false;
+  let needPush = false;
   try{
     if(!(await waitFirebase())) throw new Error('Cloud connection is not ready');
     setCloudBadge('syncing');
-    const db = firebase.firestore();
-    const projSnap = await db.collection('projects').doc(pid).get({source:'server'});
-    if(!projSnap.exists){
-      proj.projectDirty = true;
-      pairs.forEach(p=>{ p.cloudDirty = true; p.cloudSig = null; });
-      await dbPut('projects', proj);
-      needPush = true;
-    } else {
-      const pd = projSnap.data();
-      if((pd.settingsAt||0) > (proj.settingsAt||0)){
-        proj.settings = pd.settings; proj.settingsAt = pd.settingsAt;
-        settings = proj.settings;
-        await dbPut('projects', proj);
-        applySettingsToUI(); changed = true;
-      }
-      const snap = await db.collection('projects').doc(pid).collection('pairs').get({source:'server'});
-      if(currentProjectId !== pid) return;
-      const cloudIds = new Set();
-      for(const ds of snap.docs){
-        const d = ds.data();
-        cloudIds.add(ds.id);
-        if((proj.pendingDeletes||[]).includes(ds.id)) continue;
-        const local = pairs.find(x=>x.id===ds.id);
-        if(!local){
-          const beforeUrl = await loadCloudImage(db, pid, ds.id, 'before', d);
-          const afterUrl = await loadCloudImage(db, pid, ds.id, 'after', d);
-          const np = {
-            id: ds.id, projectId: pid, title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'',
-            status:d.status||'', verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||defaultAdjustPair(),
-            createdAt:d.createdAt||0, before:beforeUrl, after:afterUrl, updatedAt:d.updatedAt||0,
-            cloudDirty:false, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(beforeUrl), a:d.sigA!==undefined?d.sigA:quickSig(afterUrl)}
-          };
-          await dbPut('pairs', np);
-          pairs.push(np); changed = true;
-          continue;
-        }
-        if(local.cloudDirty) continue;
-        if(!local.cloudSig){
-          local.cloudSig = {b:quickSig(local.before), a:quickSig(local.after)};
-          await dbPut('pairs', local);
-        }
-        if((d.updatedAt||0) > (local.updatedAt||0)){
-          if(d.sigB !== undefined && d.sigB !== local.cloudSig.b) local.before = await loadCloudImage(db, pid, ds.id, 'before', d);
-          if(d.sigA !== undefined && d.sigA !== local.cloudSig.a) local.after = await loadCloudImage(db, pid, ds.id, 'after', d);
-          Object.assign(local, {
-            title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'', status:d.status||'',
-            verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||local.adjust,
-            updatedAt:d.updatedAt||0, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(local.before), a:d.sigA!==undefined?d.sigA:quickSig(local.after)}
-          });
-          await dbPut('pairs', local); changed = true;
-        }
-      }
-      for(const p of pairs.slice()){
-        if(cloudIds.has(p.id)) continue;
-        if(p.cloudSig && !p.cloudDirty){
-          const i = pairs.indexOf(p); if(i>=0) pairs.splice(i,1);
-          await dbDelete('pairs', p.id); changed = true;
-        } else if(!p.cloudSig){
-          p.cloudDirty = true; await dbPut('pairs', p); needPush = true;
-        }
-      }
-    }
+    const r = await pullProjectCore(proj, pairs, true);
+    needPush = r.needPush;
     if(currentProjectId === pid){
-      if(changed){
+      if(r.changed){
         pairs.sort((a,b)=> (b.createdAt||0)-(a.createdAt||0));
         renderAll(); updateCounts();
         setStatus('Updated from the cloud.');
@@ -1357,6 +1307,95 @@ async function pullCloudChanges(){
     if(needPush) queueCloudSync(500);
   }
 }
+
+/* ----- project-level sync: runs after sign-in and when the app starts ----- */
+async function getPendingProjectDeletes(){
+  const rec = await dbGet('appSettings','pendingProjectDeletes');
+  return (rec && rec.items) || [];
+}
+async function setPendingProjectDeletes(items){
+  await dbPut('appSettings', {id:'pendingProjectDeletes', items});
+}
+async function deleteProjectFromCloud(pid){
+  const db = firebase.firestore(), pr = cloudRoot(db).doc(pid);
+  const snap = await pr.collection('pairs').get({source:'server'});
+  for(const ds of snap.docs){
+    await ds.ref.collection('imgs').doc('before').delete();
+    await ds.ref.collection('imgs').doc('after').delete();
+    await ds.ref.delete();
+  }
+  await pr.delete();
+}
+async function syncAllProjects(){
+  if(!cloudUid || syncAllRunning || cloudBusy) return;
+  if(!navigator.onLine){ setCloudBadge('offline'); return; }
+  syncAllRunning = true; cloudBusy = true;
+  const uidAtStart = cloudUid;
+  try{
+    setProjectsNote('☁️ Syncing your projects…');
+    const db = firebase.firestore(), root = cloudRoot(db);
+    // deletions made while offline
+    let pend = await getPendingProjectDeletes();
+    for(const it of pend.slice()){
+      if(it.uid !== cloudUid) continue;
+      await deleteProjectFromCloud(it.pid);
+      pend = pend.filter(x=>x!==it); await setPendingProjectDeletes(pend);
+    }
+    const snap = await root.get({source:'server'});
+    const cloudDocs = {}; snap.docs.forEach(d=>{ cloudDocs[d.id] = d.data(); });
+    let locals = await dbGetAll('projects');
+    // 1) local projects: link new ones, drop ones deleted on another device
+    for(const lp of locals.slice()){
+      const isCur = currentProjectId === lp.id;
+      const proj = isCur ? currentProject : lp;
+      if(cloudDocs[lp.id]){ proj.autoSync = true; await dbPut('projects', proj); continue; }
+      if(proj.cloudOwner === cloudUid && !isCur){
+        for(const p of await dbGetAllByIndex('pairs','projectId', lp.id)){ await dbDelete('pairs', p.id); }
+        await dbDelete('projects', lp.id);
+        locals = locals.filter(x=>x.id!==lp.id);
+        continue;
+      }
+      proj.autoSync = true; proj.projectDirty = true; proj.cloudOwner = undefined;
+      await dbPut('projects', proj);
+      const list = isCur ? pairs : await dbGetAllByIndex('pairs','projectId', lp.id);
+      for(const p of list){ p.cloudDirty = true; p.cloudSig = null; await dbPut('pairs', p); }
+    }
+    // 2) projects that exist only in the cloud: create them here
+    for(const id of Object.keys(cloudDocs)){
+      if(locals.find(x=>x.id===id)) continue;
+      const d = cloudDocs[id];
+      const np = { id, name:d.name, salt:d.salt, hash:d.hash, createdAt:d.createdAt||Date.now(),
+        settings:d.settings||defaultSettings(), settingsAt:d.settingsAt||0, autoSync:true,
+        pendingDeletes:[], cloudOwner:cloudUid, projectDirty:false };
+      await dbPut('projects', np);
+      locals.push(np);
+    }
+    await loadProjectsList();
+    // 3) pull + push every project
+    let n = 0;
+    for(const lp of locals){
+      if(cloudUid !== uidAtStart) break;
+      n++;
+      setProjectsNote(`☁️ Syncing ${lp.name} (${n}/${locals.length})…`);
+      const isCur = currentProjectId === lp.id;
+      const proj = isCur ? currentProject : (await dbGet('projects', lp.id)) || lp;
+      const list = isCur ? pairs : await dbGetAllByIndex('pairs','projectId', lp.id);
+      const r = await pullProjectCore(proj, list, isCur);
+      if(isCur && r.changed){ pairs.sort((a,b)=> (b.createdAt||0)-(a.createdAt||0)); renderAll(); updateCounts(); }
+      await pushProjectCore(proj, list);
+    }
+    await loadProjectsList();
+    setProjectsNote('');
+    if(currentProject) setCloudBadge('synced');
+  }catch(e){
+    console.error('sync all failed', e);
+    setProjectsNote('☁️ Sync problem: ' + (e.code ? e.code + ' — ' : '') + e.message);
+    if(currentProject) setCloudBadge('failed', e.message);
+  }finally{
+    syncAllRunning = false; cloudBusy = false;
+  }
+}
+
 function cloudMarkDeleted(p){
   if(!cloudEnabled() || !p.cloudSig) return;
   const arr = currentProject.pendingDeletes = currentProject.pendingDeletes || [];
@@ -1373,21 +1412,14 @@ function cloudUnmarkDeleted(p){
   p.updatedAt = Date.now();
   if(cloudEnabled()) p.cloudDirty = true;
 }
-document.getElementById('btn-auto-sync').addEventListener('click', async ()=>{
-  if(!currentProject) return;
-  if(currentProject.autoSync){
-    currentProject.autoSync = false;
-    await dbPut('projects', currentProject);
-    updateAutoSyncUI();
-    setStatus('Auto-sync is off. Use Sync to Cloud to turn it on again.');
-  } else {
-    await pushProjectToCloud();
-  }
-});
-window.addEventListener('online', ()=>{ if(cloudEnabled()){ pullCloudChanges().then(()=> queueCloudSync(500)); } });
-document.addEventListener('visibilitychange', ()=>{
-  if(document.visibilityState === 'visible' && cloudEnabled()){ pullCloudChanges().then(()=> queueCloudSync(500)); }
-});
+function cloudRefresh(){
+  if(!cloudUid) return;
+  if(currentProject && currentProject.autoSync){ pullCloudChanges().then(()=> queueCloudSync(500)); }
+  else if(!currentProject){ syncAllProjects(); }
+}
+window.addEventListener('online', cloudRefresh);
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible') cloudRefresh(); });
+setInterval(()=>{ if(document.visibilityState === 'visible' && currentProject) cloudRefresh(); }, 5*60*1000);
 
 /* ===================== Rendering ===================== */
 function renderAll(){
@@ -2301,16 +2333,18 @@ $('#import-project-file').addEventListener('change', async (e)=>{
     const backup = JSON.parse(text);
     if(!backup || !backup.project || !Array.isArray(backup.pairs)) throw new Error('This file does not look like a B&A backup.');
     let project = {...backup.project};
+    delete project.cloudOwner; project.pendingDeletes = []; project.autoSync = false; project.projectDirty = true;
     const existing = await dbGet('projects', project.id);
     if(existing) project.id = uid(); // avoid clobbering an existing project with the same id
     await dbPut('projects', project);
     for(const p of backup.pairs){
-      const pairCopy = {...p, projectId: project.id};
+      const pairCopy = {...p, projectId: project.id, cloudSig: null, cloudDirty: false};
       if(existing) pairCopy.id = uid();
       await dbPut('pairs', pairCopy);
     }
     await loadProjectsList();
     setStatus('');
+    syncAllProjects();
   }catch(err){
     alert('Could not restore this backup: ' + err.message);
   }

@@ -640,7 +640,7 @@ function blobToDataUrl(blob){
 
 async function pushProjectToCloud(){
   if(!currentProject){ return; }
-  if(!firebaseReady){ setStatus('Cloud sync is not ready yet — check your connection and try again in a moment.'); return; }
+  if(!firebaseReady){ setStatus('Cloud sync is not ready yet — check your connection and try again in a moment.'); alert('Cloud sync is not ready yet (sign-in to Firebase did not finish). Check your connection and try again.'); return; }
   const btn = $('#btn-sync-cloud');
   btn.disabled = true;
   try{
@@ -674,6 +674,7 @@ async function pushProjectToCloud(){
   }catch(e){
     console.error(e);
     setStatus('Cloud sync failed: ' + e.message);
+    alert('Cloud sync failed:\n' + (e.code ? e.code + '\n' : '') + e.message);
   }finally{
     btn.disabled = false; btn.textContent = '☁️ Sync to Cloud';
   }

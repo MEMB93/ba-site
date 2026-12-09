@@ -645,7 +645,7 @@ async function pushProjectToCloud(){
   btn.disabled = true;
   try{
     const db = firebase.firestore();
-    const storage = firebase.storage();
+    const storage = null;
     btn.textContent = '☁️ Syncing…';
     await db.collection('projects').doc(currentProjectId).set({
       name: currentProject.name, salt: currentProject.salt, hash: currentProject.hash,
@@ -688,7 +688,6 @@ $('#sync-code-copy').addEventListener('click', async ()=>{
 
 async function pullProjectFromCloud(code, password){
   const db = firebase.firestore();
-  const storage = firebase.storage();
   const projSnap = await db.collection('projects').doc(code).get();
   if(!projSnap.exists) throw new Error('No project found with that sync code.');
   const projData = projSnap.data();
@@ -701,20 +700,13 @@ async function pullProjectFromCloud(code, password){
   let count = 0;
   for(const docSnap of pairsSnap.docs){
     const d = docSnap.data();
-    let beforeUrl = '', afterUrl = '';
-    if(d.beforePath){
-      const url = await storage.ref(d.beforePath).getDownloadURL();
-      beforeUrl = await blobToDataUrl(await (await fetch(url)).blob());
-    }
-    if(d.afterPath){
-      const url = await storage.ref(d.afterPath).getDownloadURL();
-      afterUrl = await blobToDataUrl(await (await fetch(url)).blob());
-    }
+    const beforeUrl = await loadCloudImage(db, code, docSnap.id, 'before', d);
+    const afterUrl = await loadCloudImage(db, code, docSnap.id, 'after', d);
     await dbPut('pairs', {
       id: docSnap.id, projectId: code, title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'',
       status:d.status||'', verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||defaultAdjustPair(),
       createdAt:d.createdAt||0, before:beforeUrl, after:afterUrl,
-      updatedAt:d.updatedAt||0, cloudDirty:false, cloudSig:{b:quickSig(beforeUrl), a:quickSig(afterUrl)}
+      updatedAt:d.updatedAt||0, cloudDirty:false, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(beforeUrl), a:d.sigA!==undefined?d.sigA:quickSig(afterUrl)}
     });
     count++;
   }
@@ -1182,19 +1174,53 @@ function queueCloudSync(delay=2500){
   clearTimeout(cloudTimer);
   cloudTimer = setTimeout(flushCloud, delay);
 }
+async function shrinkForCloud(dataUrl, maxLen){
+  maxLen = maxLen || 900000;
+  if(!dataUrl || dataUrl.length <= maxLen) return dataUrl;
+  const img = await new Promise((res,rej)=>{ const i = new Image(); i.onload=()=>res(i); i.onerror=rej; i.src=dataUrl; });
+  let scale = Math.sqrt(maxLen/dataUrl.length), q = 0.8, out = dataUrl;
+  for(let k=0;k<8;k++){
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.width*scale));
+    c.height = Math.max(1, Math.round(img.height*scale));
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    out = c.toDataURL('image/jpeg', q);
+    if(out.length <= maxLen) return out;
+    scale *= 0.85; q = Math.max(0.5, q-0.05);
+  }
+  return out;
+}
+async function loadCloudImage(db, pid, id, which, d){
+  const has = which==='before' ? d.hasBefore : d.hasAfter;
+  if(has){
+    const snap = await db.collection('projects').doc(pid).collection('pairs').doc(id).collection('imgs').doc(which).get({source:'server'});
+    return snap.exists ? (snap.data().data || '') : '';
+  }
+  // older pairs that were saved in Cloud Storage
+  const path = which==='before' ? d.beforePath : d.afterPath;
+  if(path){
+    try{
+      const url = await firebase.storage().ref(path).getDownloadURL();
+      return await blobToDataUrl(await (await fetch(url)).blob());
+    }catch(e){ console.warn('legacy storage image unavailable', e); }
+  }
+  return '';
+}
 async function pushPairToCloud(db, storage, pid, p, force){
   const bSnap = p.before || '', aSnap = p.after || '', at = p.updatedAt || 0;
   const sb = quickSig(bSnap), sa = quickSig(aSnap);
   const old = p.cloudSig || {};
-  const bp = `projects/${pid}/pairs/${p.id}/before.jpg`;
-  const ap = `projects/${pid}/pairs/${p.id}/after.jpg`;
-  let beforePath = null, afterPath = null;
-  if(bSnap){ if(force || old.b !== sb){ await storage.ref(bp).put(dataUrlToBlob(bSnap)); } beforePath = bp; }
-  if(aSnap){ if(force || old.a !== sa){ await storage.ref(ap).put(dataUrlToBlob(aSnap)); } afterPath = ap; }
-  await db.collection('projects').doc(pid).collection('pairs').doc(p.id).set({
+  const pairRef = db.collection('projects').doc(pid).collection('pairs').doc(p.id);
+  if(bSnap && (force || old.b !== sb)){
+    await pairRef.collection('imgs').doc('before').set({ data: await shrinkForCloud(bSnap), sig: sb });
+  }
+  if(aSnap && (force || old.a !== sa)){
+    await pairRef.collection('imgs').doc('after').set({ data: await shrinkForCloud(aSnap), sig: sa });
+  }
+  await pairRef.set({
     title:p.title, tags:p.tags||[], wo:p.wo||'', specialty:p.specialty||'', status:p.status||'',
     verdict:p.verdict||'', verdictNote:p.verdictNote||'', adjust:p.adjust, createdAt:p.createdAt||0,
-    updatedAt:at, sigB:sb, sigA:sa, beforePath, afterPath
+    updatedAt:at, sigB:sb, sigA:sa, hasBefore:!!bSnap, hasAfter:!!aSnap
   });
   p.cloudSig = {b:sb, a:sa};
   if((p.updatedAt||0) === at) p.cloudDirty = false;
@@ -1209,7 +1235,7 @@ async function flushCloud(){
   try{
     if(!(await waitFirebase())) throw new Error('Cloud connection is not ready');
     setCloudBadge('syncing');
-    const db = firebase.firestore(), storage = firebase.storage();
+    const db = firebase.firestore(), storage = null;
     if(proj.projectDirty){
       await db.collection('projects').doc(pid).set({
         name: proj.name, salt: proj.salt, hash: proj.hash, createdAt: proj.createdAt,
@@ -1219,9 +1245,12 @@ async function flushCloud(){
       await dbPut('projects', proj);
     }
     for(const id of (proj.pendingDeletes||[]).slice()){
-      try{ await db.collection('projects').doc(pid).collection('pairs').doc(id).delete(); }catch(e){ throw e; }
+      const pr = db.collection('projects').doc(pid).collection('pairs').doc(id);
+      await pr.collection('imgs').doc('before').delete();
+      await pr.collection('imgs').doc('after').delete();
+      await pr.delete();
       for(const f of ['before','after']){
-        try{ await storage.ref(`projects/${pid}/pairs/${id}/${f}.jpg`).delete(); }catch(e){}
+        try{ await firebase.storage().ref(`projects/${pid}/pairs/${id}/${f}.jpg`).delete(); }catch(e){}
       }
       proj.pendingDeletes = proj.pendingDeletes.filter(x=>x!==id);
       await dbPut('projects', proj);
@@ -1240,11 +1269,6 @@ async function flushCloud(){
     if(cloudAgain){ cloudAgain = false; queueCloudSync(500); }
   }
 }
-async function fetchCloudImage(storage, path){
-  if(!path) return '';
-  const url = await storage.ref(path).getDownloadURL();
-  return blobToDataUrl(await (await fetch(url)).blob());
-}
 async function pullCloudChanges(){
   const proj = currentProject, pid = currentProjectId;
   if(!proj || !proj.autoSync) return;
@@ -1255,7 +1279,7 @@ async function pullCloudChanges(){
   try{
     if(!(await waitFirebase())) throw new Error('Cloud connection is not ready');
     setCloudBadge('syncing');
-    const db = firebase.firestore(), storage = firebase.storage();
+    const db = firebase.firestore();
     const projSnap = await db.collection('projects').doc(pid).get({source:'server'});
     if(!projSnap.exists){
       proj.projectDirty = true;
@@ -1279,13 +1303,13 @@ async function pullCloudChanges(){
         if((proj.pendingDeletes||[]).includes(ds.id)) continue;
         const local = pairs.find(x=>x.id===ds.id);
         if(!local){
-          const beforeUrl = await fetchCloudImage(storage, d.beforePath);
-          const afterUrl = await fetchCloudImage(storage, d.afterPath);
+          const beforeUrl = await loadCloudImage(db, pid, ds.id, 'before', d);
+          const afterUrl = await loadCloudImage(db, pid, ds.id, 'after', d);
           const np = {
             id: ds.id, projectId: pid, title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'',
             status:d.status||'', verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||defaultAdjustPair(),
             createdAt:d.createdAt||0, before:beforeUrl, after:afterUrl, updatedAt:d.updatedAt||0,
-            cloudDirty:false, cloudSig:{b:quickSig(beforeUrl), a:quickSig(afterUrl)}
+            cloudDirty:false, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(beforeUrl), a:d.sigA!==undefined?d.sigA:quickSig(afterUrl)}
           };
           await dbPut('pairs', np);
           pairs.push(np); changed = true;
@@ -1297,12 +1321,12 @@ async function pullCloudChanges(){
           await dbPut('pairs', local);
         }
         if((d.updatedAt||0) > (local.updatedAt||0)){
-          if(d.sigB !== undefined && d.sigB !== local.cloudSig.b) local.before = await fetchCloudImage(storage, d.beforePath);
-          if(d.sigA !== undefined && d.sigA !== local.cloudSig.a) local.after = await fetchCloudImage(storage, d.afterPath);
+          if(d.sigB !== undefined && d.sigB !== local.cloudSig.b) local.before = await loadCloudImage(db, pid, ds.id, 'before', d);
+          if(d.sigA !== undefined && d.sigA !== local.cloudSig.a) local.after = await loadCloudImage(db, pid, ds.id, 'after', d);
           Object.assign(local, {
             title:d.title, tags:d.tags||[], wo:d.wo||'', specialty:d.specialty||'', status:d.status||'',
             verdict:d.verdict||'', verdictNote:d.verdictNote||'', adjust:d.adjust||local.adjust,
-            updatedAt:d.updatedAt||0, cloudSig:{b:quickSig(local.before), a:quickSig(local.after)}
+            updatedAt:d.updatedAt||0, cloudSig:{b:d.sigB!==undefined?d.sigB:quickSig(local.before), a:d.sigA!==undefined?d.sigA:quickSig(local.after)}
           });
           await dbPut('pairs', local); changed = true;
         }
